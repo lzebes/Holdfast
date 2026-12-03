@@ -104,6 +104,15 @@ final class AppModel: ObservableObject {
         perform(Request(command: "extend", duration: Double(minutes * 60)))
     }
 
+    /// Adds apps and websites to the running lock. The helper only ever adds, never removes.
+    func addToLock(apps: [BlockedApp], sites: [String]) {
+        let ids = Set(apps.map(\.bundleID))
+        for app in NSWorkspace.shared.runningApplications {
+            if let id = app.bundleIdentifier, ids.contains(id) { app.terminate() }
+        }
+        perform(Request(command: "extend", apps: apps, sites: sites, duration: 0))
+    }
+
     func submitChallenge(passage: String) {
         perform(Request(command: "unlock", passage: passage)) {
             self.showChallenge = false

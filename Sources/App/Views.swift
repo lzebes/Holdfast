@@ -341,16 +341,67 @@ struct SetupView: View {
 
 // MARK: - App picker
 
-struct AppPicker: View {
-    @EnvironmentObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+/// Searchable list of installed apps with a check mark per row.
+/// Apps in `locked` are shown as already locked and cannot be toggled.
+struct AppList: View {
+    var search: String
+    var locked: Set<String> = []
+    var isSelected: (BlockedApp) -> Bool
+    var toggle: (BlockedApp) -> Void
     @State private var installed: [InstalledApp] = []
-    @State private var search = ""
     @State private var loading = true
 
     private var filtered: [InstalledApp] {
         search.isEmpty ? installed : installed.filter { $0.app.name.localizedCaseInsensitiveContains(search) }
     }
+
+    var body: some View {
+        Group {
+            if loading {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(filtered) { item in
+                    let isLocked = locked.contains(item.app.bundleID)
+                    let selected = isSelected(item.app)
+                    Button {
+                        toggle(item.app)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(nsImage: item.icon).resizable().frame(width: 26, height: 26)
+                            Text(item.app.name)
+                            Spacer()
+                            if isLocked {
+                                Label("Locked", systemImage: "lock.fill")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.5))
+                                    .font(.title3)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLocked)
+                    .accessibilityLabel(item.app.name)
+                    .accessibilityValue(isLocked ? "Locked" : (selected ? "Selected" : "Not selected"))
+                }
+                .listStyle(.inset)
+            }
+        }
+        .task {
+            let apps = await Task.detached { AppCatalog.scan() }.value
+            installed = apps
+            loading = false
+        }
+    }
+}
+
+struct AppPicker: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -363,28 +414,9 @@ struct AppPicker: View {
             }
             .padding(16)
             Divider()
-            if loading {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(filtered) { item in
-                    let selected = model.apps.contains { $0.bundleID == item.app.bundleID }
-                    Button {
-                        model.toggle(item.app)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(nsImage: item.icon).resizable().frame(width: 26, height: 26)
-                            Text(item.app.name)
-                            Spacer()
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.5))
-                                .font(.title3)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .listStyle(.inset)
-            }
+            AppList(search: search,
+                    isSelected: { app in model.apps.contains { $0.bundleID == app.bundleID } },
+                    toggle: { model.toggle($0) })
             Divider()
             HStack {
                 Text("\(model.apps.count) selected").foregroundStyle(.secondary)
@@ -395,11 +427,106 @@ struct AppPicker: View {
             .padding(14)
         }
         .frame(width: 480, height: 540)
-        .task {
-            let apps = await Task.detached { AppCatalog.scan() }.value
-            installed = apps
-            loading = false
+    }
+}
+
+/// Shown from the locked screen: adds more apps and websites to the running lock.
+/// Nothing is sent until the user confirms, because additions cannot be undone.
+struct AddToLockSheet: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var apps: [BlockedApp] = []
+    @State private var sites: [String] = []
+    @State private var newSite = ""
+    @State private var siteInvalid = false
+
+    private var lockedApps: Set<String> { Set((model.status?.apps ?? []).map(\.bundleID)) }
+    private var lockedSites: [String] { model.status?.sites ?? [] }
+    private var count: Int { apps.count + sites.count }
+    private var hasPendingSite: Bool { !newSite.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Add to this lock").font(.headline)
+                Spacer()
+                TextField("Search apps", text: $search)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+            }
+            .padding(16)
+            Divider()
+            AppList(search: search, locked: lockedApps,
+                    isSelected: { app in apps.contains { $0.bundleID == app.bundleID } },
+                    toggle: { app in
+                        if let i = apps.firstIndex(where: { $0.bundleID == app.bundleID }) {
+                            apps.remove(at: i)
+                        } else {
+                            apps.append(app)
+                        }
+                    })
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: "globe").foregroundStyle(.secondary)
+                    TextField("Add a website, such as youtube.com", text: $newSite)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(addSite)
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(siteInvalid ? Color.red : Color.clear))
+                    Button("Add", action: addSite).disabled(!hasPendingSite)
+                }
+                if !sites.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(sites, id: \.self) { site in
+                                HStack(spacing: 5) {
+                                    Text(site)
+                                    RemoveButton { sites.removeAll { $0 == site } }
+                                }
+                                .modifier(Pill())
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            Divider()
+            HStack(spacing: 10) {
+                Text("Additions stay locked until the timer ends. Open apps you add will be closed.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(count == 0 ? "Add to Lock" : "Add \(count) to Lock", action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(count == 0 && !hasPendingSite)
+            }
+            .padding(14)
         }
+        .frame(width: 500, height: 600)
+    }
+
+    private func addSite() {
+        guard hasPendingSite else { return }
+        guard let site = Sites.normalize(newSite) else {
+            siteInvalid = true
+            return
+        }
+        if !sites.contains(site) && !lockedSites.contains(site) { sites.append(site) }
+        newSite = ""
+        siteInvalid = false
+    }
+
+    private func confirm() {
+        // Include a website that was typed but not yet added.
+        addSite()
+        guard !siteInvalid, count > 0 else { return }
+        model.addToLock(apps: apps, sites: sites)
+        dismiss()
     }
 }
 
@@ -407,6 +534,7 @@ struct AppPicker: View {
 
 struct LockedView: View {
     @EnvironmentObject var model: AppModel
+    @State private var showAdd = false
 
     var body: some View {
         let s = model.status ?? Response(ok: true)
@@ -467,6 +595,11 @@ struct LockedView: View {
                     }
                     .fixedSize()
                     Button {
+                        showAdd = true
+                    } label: {
+                        Label("Add Apps or Sites…", systemImage: "plus.app")
+                    }
+                    Button {
                         model.showChallenge = true
                     } label: {
                         Label("Unlock Early…", systemImage: "keyboard")
@@ -482,6 +615,7 @@ struct LockedView: View {
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(isPresented: $showAdd) { AddToLockSheet().environmentObject(model) }
     }
 }
 
