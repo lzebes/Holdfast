@@ -25,7 +25,7 @@ On first launch, click **Install Helper** and enter your Mac administrator passw
   closes locked apps as soon as they open (matched by bundle identifier, so renaming or moving an app does not help) and
   redirects locked sites to nowhere in `/etc/hosts`, rewriting the entries if they are removed.
 - The countdown uses a clock that ignores changes to the system date and time.
-- A running lock can be made longer, never shorter.
+- A running lock can only be made stricter: you can add time, apps and websites, but never remove them.
 
 ## Limits
 
